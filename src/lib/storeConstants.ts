@@ -9,7 +9,9 @@ import {
   Customer,
   SystemLog,
   Coupon,
-  CustomerReview
+  CustomerReview,
+  ChatbotQA,
+  ChatbotSettings
 } from '../types';
 
 // Initial seed data
@@ -2064,7 +2066,6 @@ export const initialSettings: SystemSettings = {
   menuFaviconUrl: 'https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=200&q=80',
   defaultLanguage: 'ar',
   allowDirectTableSelection: true,
-  allowTakeawayOrder: false,
   developerPassword: '1234',
   socialLinks: {
     enabled: true,
@@ -2129,6 +2130,42 @@ export const initialCoupons: Coupon[] = [
 
 export const initialOrders: Order[] = [];
 
+export const initialChatbotSettings: ChatbotSettings = {
+  enabled: true,
+  botName: 'سيليو الصغير',
+  botAvatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80',
+  welcomeMessage: 'أهلاً بك في مقهانا الراقي! كيف يمكنني مساعدتك اليوم؟',
+  fallbackMessage: 'عذراً، لم أفهم سؤالك تماماً. هل يمكنك إعادة صياغته أو الاختيار من الأسئلة المتكررة المتاحة؟',
+  disableAnimation: false
+};
+
+export const initialChatbotQAs: ChatbotQA[] = [
+  {
+    id: 'qa-1',
+    question: 'ما هي أفضل المشروبات والأصناف لديكم؟',
+    reply: 'أهلاً بك! المشروبات الأكثر طلباً وشهرة لدينا هي: ايس اسبانش لاتيه، ايس لاتيه، وماتشا لاتيه مثلج. تفضل بزيارة قسم «الأكثر طلباً» في أعلى المنيو لتراها بالصور والأسعار الحية!',
+    active: true
+  },
+  {
+    id: 'qa-2',
+    question: 'كيف يمكنني الدفع؟ وما هي الطرق المتاحة؟',
+    reply: 'يمكنك الدفع نقدًا (كاش) عند استلام طلبك على الطاولة، أو بالفيزا والبطاقة الائتمانية. يرجى إبلاغ الكاشير عند طلب الشيك بطريقتك المفضلة.',
+    active: true
+  },
+  {
+    id: 'qa-3',
+    question: 'هل تتوفر شبكة واي فاي (Wi-Fi) مجانية؟',
+    reply: 'نعم بكل تأكيد! اسم الشبكة هو SmartCafe_Guest وكلمة المرور هي: CafeWelcome2026. نتمنى لك وقتاً ممتعاً وتصفحاً سعيداً!',
+    active: true
+  },
+  {
+    id: 'qa-4',
+    question: 'ما هي مواعيد العمل والافتتاح؟',
+    reply: 'نستقبلكم بكل حب يومياً على مدار 24 ساعة لخدمتكم وتقديم ألذ كوب قهوة وحلوى في أي وقت تشاءون!',
+    active: true
+  }
+];
+
 // LocalStorage persistence helpers with custom events for cross-tab sync
 class LocalStore {
   getStorage<T>(key: string, fallback: T): T {
@@ -2183,6 +2220,8 @@ export const getData = {
   systemLogs: (): SystemLog[] => dbStore.getStorage('system_logs', initialSystemLogs),
   coupons: (): Coupon[] => dbStore.getStorage('coupons', initialCoupons),
   reviews: (): CustomerReview[] => dbStore.getStorage('reviews', initialReviews),
+  chatbotSettings: (): ChatbotSettings => dbStore.getStorage('chatbot_settings', initialChatbotSettings),
+  chatbotQAs: (): ChatbotQA[] => dbStore.getStorage('chatbot_qas', initialChatbotQAs),
 };
 
 export const saveData = {
@@ -2197,5 +2236,7 @@ export const saveData = {
   systemLogs: (val: SystemLog[]) => dbStore.setStorage('system_logs', val),
   coupons: (val: Coupon[]) => dbStore.setStorage('coupons', val),
   reviews: (val: CustomerReview[]) => dbStore.setStorage('reviews', val),
+  chatbotSettings: (val: ChatbotSettings) => dbStore.setStorage('chatbot_settings', val),
+  chatbotQAs: (val: ChatbotQA[]) => dbStore.setStorage('chatbot_qas', val),
 };
 

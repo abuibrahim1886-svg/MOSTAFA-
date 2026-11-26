@@ -127,6 +127,10 @@ interface AdminDashboardProps {
   setSettings: React.Dispatch<React.SetStateAction<SystemSettings>>;
   coupons?: Coupon[];
   setCoupons?: React.Dispatch<React.SetStateAction<Coupon[]>>;
+  chatbotSettings?: ChatbotSettings;
+  setChatbotSettings?: React.Dispatch<React.SetStateAction<ChatbotSettings>>;
+  chatbotQAs?: ChatbotQA[];
+  setChatbotQAs?: React.Dispatch<React.SetStateAction<ChatbotQA[]>>;
   systemLogs?: SystemLog[];
   setSystemLogs?: React.Dispatch<React.SetStateAction<SystemLog[]>>;
   addSystemLog?: (
@@ -176,6 +180,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setSettings,
   coupons = [],
   setCoupons,
+  chatbotSettings = {
+    enabled: true,
+    botName: 'سيليو الصغير',
+    botAvatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80',
+    welcomeMessage: 'أهلاً بك في مقهانا الراقي! كيف يمكنني مساعدتك اليوم؟',
+    fallbackMessage: 'عذراً، لم أفهم سؤالك تماماً. هل يمكنك إعادة صياغته أو الاختيار من الأسئلة المتكررة المتاحة؟',
+    disableAnimation: false
+  },
+  setChatbotSettings,
+  chatbotQAs = [],
+  setChatbotQAs,
   systemLogs = [],
   setSystemLogs,
   addSystemLog,
@@ -184,7 +199,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   // Modular Independent Admin Pages
   const [activeTab, setActiveTab] = useState<
-    'orders' | 'bills' | 'tables' | 'tables-tracking' | 'menu' | 'ads' | 'customers' | 'theme' | 'social' | 'qr' | 'settings' | 'logs' | 'developer' | 'coupons'
+    'orders' | 'bills' | 'tables' | 'tables-tracking' | 'menu' | 'ads' | 'customers' | 'theme' | 'social' | 'qr' | 'settings' | 'logs' | 'developer' | 'coupons' | 'chatbot'
   >('orders');
 
   // Global Save Notification State
@@ -348,18 +363,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [orders, settings.adminSoundVolume, settings.adminSoundType, settings.customAdminAudio, settings.orderSoundEnabled, settings.soundNotificationMode]);
 
   // Orders filter
-  const [orderFilter, setOrderFilter] = useState<'all' | 'takeaway' | 'tables' | 'pending' | 'preparing' | 'ready' | 'delivered' | 'completed'>('all');
+  const [orderFilter, setOrderFilter] = useState<'all' | 'pending' | 'preparing' | 'ready' | 'delivered' | 'completed'>('all');
 
   // System Logs filter states
   const [logCategoryFilter, setLogCategoryFilter] = useState<string>('all');
   const [logLevelFilter, setLogLevelFilter] = useState<string>('all');
   const [logSearchQuery, setLogSearchQuery] = useState<string>('');
   const setPreviewSplash = (_val: boolean) => {};
-  const chatbotSettings = { enabled: false, botName: 'Bot', botAvatar: '', welcomeMessage: '', fallbackMessage: '', disableAnimation: false };
-  const chatbotQAs: any[] = [];
-  const setChatbotSettings: any = (_arg: any) => {};
-  const setChatbotQAs: any = (_arg: any) => {};
-  const handleBotAvatarUpload = (_e: any) => {};
+  const handleBotAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !setChatbotSettings) return;
+    setIsUploadingBotAvatar(true);
+    try {
+      const base64 = await compressAndResizeImage(file, 300);
+      setChatbotSettings(prev => ({ ...prev, botAvatar: base64 }));
+      handleTriggerSaveToast('تم رفع وتحديث صورة الشات بوت بنجاح!');
+    } catch (err) {
+      console.error('Error processing bot avatar image', err);
+      alert('حدث خطأ أثناء معالجة صورة الأفاتار');
+    } finally {
+      setIsUploadingBotAvatar(false);
+      e.target.value = '';
+    }
+  };
 
   // Menu folder view: active category
   const [managingCategoryId, setManagingCategoryId] = useState<string | null>(null);
@@ -830,6 +856,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         if (json.banners) setBanners(json.banners);
         if (json.popupAd) setPopupAd(json.popupAd);
         if (json.coupons && setCoupons) setCoupons(json.coupons);
+        if (json.chatbotSettings && setChatbotSettings) setChatbotSettings(json.chatbotSettings);
+        if (json.chatbotQAs && setChatbotQAs) setChatbotQAs(json.chatbotQAs);
         
         addSystemLog?.('system', 'warning', 'تم استعادة نسخة احتياطية لبيانات النظام بنجاح', undefined, 'المدير');
         alert('🎉 تم استيراد واستعادة نسخة البيانات الاحتياطية للسيستم بنجاح تام! تم تحديث كافة الأقسام والمبيعات والمنيو.');
@@ -1282,55 +1310,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     safeAddSystemLog(
       'tables',
       'success',
-      `${Number(tNum) === 0 ? "تم تسليم طلب التيك أواي" : `تم تسليم طلبات طاولة رقم ${tNum}`} للعميل بنجاح`,
+      `تم تسليم طلبات طاولة رقم ${tNum} للعميل بنجاح`,
       `تم نقل الطلبات إلى مرحلة (تم التسليم للطاولة)`,
       `الكاشير / الإدارة`,
       `Table #${tNum} marked delivered`
     );
   };
 
-  // Takeaway Action: Complete Order & Release Takeaway Session
-  const handleCompleteTakeawayOrder = (orderId: string) => {
-    const nowIso = new Date().toISOString();
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'completed', deliveredAt: nowIso, billRequested: false } : o));
-    
-    fetch('/api/tables/release-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tableNumber: 0 })
-    }).catch(() => {});
-
-    setTables(prev => prev.map(t => Number(t.tableNumber) === 0 ? {
-      ...t,
-      status: 'available',
-      currentOrderId: undefined,
-      activeSessionCustomerName: undefined,
-      activeSessionDeviceId: undefined,
-      seatedAt: undefined,
-      firstOrderAt: undefined,
-      billRequested: false,
-      billRequestedAt: undefined
-    } : t));
-
-    if (setBillRequests) {
-      setBillRequests(prev => prev.filter(b => Number(b.tableNumber) !== 0));
-    }
-
-    safeAddSystemLog(
-      'orders',
-      'success',
-      `تم تسليم طلب التيك أواي وإغلاق الجلسة بنجاح`,
-      `تم استلام قيمة الطلب وتسليمه للعميل وإغلاق جلسة التيك أواي بالكامل ✓`,
-      `الكاشير / الإدارة`,
-      `Takeaway order ${orderId} completed & closed`
-    );
-  };
   const handleSettleAndSendCheck = (tNum: number) => {
     handleFreeUpTable(tNum);
     safeAddSystemLog(
       'orders',
       'success',
-      `تمت تصفية وإرسال الشيك ${Number(tNum) === 0 ? "لتيك أواي" : `طاولة رقم ${tNum}`}`,
+      `تمت تصفية وإرسال الشيك لطاولة رقم ${tNum}`,
       `تم إغلاق الحساب وتحصيل المبلغ وتفريغ الطاولة بالكامل للزبائن الجدد`,
       `الكاشير / الإدارة`,
       `Table #${tNum} check settled & released`
@@ -1879,9 +1871,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ]);
   billRequestTableNums.delete(0);
   const billRequestsCount = billRequestTableNums.size;
-  const pendingOrdersCount = safeOrders.filter(o => Number(o.tableNumber) !== 0 && o.status === 'pending').length;
-  const takeawayOrders = safeOrders.filter(o => Number(o.tableNumber) === 0 && o.status !== 'completed' && o.status !== 'cancelled');
-  const takeawayOrdersCount = takeawayOrders.length;
+  const pendingOrdersCount = safeOrders.filter(o => o.status === 'pending').length;
   const currency = settings.currencySymbol || 'ج.م';
 
   // Calculate Top Items of the Month
@@ -1906,12 +1896,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Filtered Orders
   const filteredOrders = safeOrders.filter(o => {
-    if (orderFilter === 'takeaway') {
-      return Number(o.tableNumber) === 0 && o.status !== 'completed' && o.status !== 'cancelled';
-    }
-    if (orderFilter === 'tables') {
-      return Number(o.tableNumber) !== 0 && o.status !== 'completed' && o.status !== 'cancelled';
-    }
     if (orderFilter === 'all') {
       return o.status !== 'completed' && o.status !== 'cancelled';
     }
@@ -2354,6 +2338,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
           </button>
 
+          {/* 11. Chatbot Configuration Tab */}
+          <button
+            onClick={() => { setActiveTab('chatbot'); setManagingCategoryId(null); }}
+            className={`flex items-center gap-2 px-4 py-2 rounded-2xl font-bold text-xs sm:text-sm whitespace-nowrap transition-all ${
+              activeTab === 'chatbot' 
+                ? 'bg-violet-800 text-white shadow-md' 
+                : 'bg-white text-[#3D271D] hover:bg-[#EBDCC4] border border-[#E5D5BC]'
+            }`}
+          >
+            <Bot size={16} className={activeTab === 'chatbot' ? 'text-violet-200' : 'text-violet-600'} />
+            <span>الشات بوت الذكي</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+              chatbotSettings?.enabled
+                ? 'bg-emerald-600 text-white'
+                : 'bg-stone-200 text-stone-700'
+            }`}>
+              {chatbotSettings?.enabled ? `${chatbotQAs.filter(q => q.active).length} نشط` : 'معطل'}
+            </span>
+          </button>
+
           {/* 12. Developer Locked Console Tab */}
           <button
             onClick={() => { setActiveTab('developer'); setManagingCategoryId(null); }}
@@ -2619,11 +2623,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="flex items-center justify-between pb-3 border-b border-stone-100">
                           <div className="flex items-center gap-2">
                             <span className="w-10 h-10 rounded-2xl bg-[#3D271D] text-white flex items-center justify-center font-black text-sm shadow">
-                              {Number(order.tableNumber) === 0 ? '🛍️' : order.tableNumber}
+                              {order.tableNumber}
                             </span>
                             <div>
                               <h3 className="font-black text-sm text-[#2D1E18]">
-                                {Number(order.tableNumber) === 0 ? 'تيك أواي (Takeaway)' : `طاولة رقم (${order.tableNumber})`}
+                                طاولة رقم ({order.tableNumber})
                               </h3>
                               {order.customerName && (
                                 <p className="text-[11px] font-bold text-amber-900">
@@ -2832,25 +2836,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <Printer size={13} />
                                   <span>طباعة الإيصال</span>
                                 </button>
-                                {Number(order.tableNumber) === 0 ? (
-                                  <button
-                                    onClick={() => handleCompleteTakeawayOrder(order.id)}
-                                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] flex items-center justify-center gap-1 transition-colors"
-                                    title="إغلاق الطلب والجلسة"
-                                  >
-                                    <CheckCircle2 size={13} />
-                                    <span>إغلاق الطلب ✓</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    onClick={() => setActiveTab('bills')}
-                                    className="py-2 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[11px] flex items-center justify-center gap-1 transition-colors"
-                                    title="الانتقال إلى قسم الشيكات"
-                                  >
-                                    <Receipt size={13} />
-                                    <span>قسم الشيك</span>
-                                  </button>
-                                )}
+                                <button
+                                  onClick={() => setActiveTab('bills')}
+                                  className="py-2 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[11px] flex items-center justify-center gap-1 transition-colors"
+                                  title="الانتقال إلى قسم الشيكات"
+                                >
+                                  <Receipt size={13} />
+                                  <span>قسم الشيك</span>
+                                </button>
                               </div>
                             </div>
                           )}
@@ -5843,27 +5836,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
-                {/* VIP Customer Banner Toggle */}
-                <div className="flex items-center justify-between p-4 bg-gradient-to-r from-amber-50/80 via-[#FFFDF5] to-orange-50/80 rounded-2xl border border-amber-300/80 shadow-2xs">
-                  <div className="space-y-0.5 max-w-lg">
-                    <label className="text-xs font-black text-amber-950 block flex items-center gap-1.5">
-                      <Star size={14} className="fill-amber-500 text-amber-600" />
-                      <span>بنر ترحيب العميل المميز في المنيو (VIP Customer Banner)</span>
-                    </label>
-                    <p className="text-[11px] text-stone-600 leading-relaxed font-medium">
-                      عند التفعيل، تظهر للعميل المسجل بطاقة ترحيب فاخرة بأعلى المنيو وبسلة الطلبات (أهلاً بك مجدداً، فلان! 🌟 عميل مميز ومشروبك المفضل). عند الإيقاف، يتم إخفاء هذا البنر تماماً من المنيو.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSettings(prev => ({ ...prev, showVipCustomerBanner: !(prev.showVipCustomerBanner !== false) }))}
-                    className={`w-14 h-8 rounded-full p-1 transition-colors duration-200 ease-in-out relative flex items-center ${
-                      settings.showVipCustomerBanner !== false ? 'bg-emerald-600 justify-end' : 'bg-stone-300 justify-start'
-                    }`}
-                  >
-                    <span className="w-6 h-6 rounded-full bg-white shadow-md block transition-transform" />
-                  </button>
-                </div>
               </div>
             </div>
 
@@ -7490,8 +7462,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* ================= 🤖 PAGE: CHATBOT CONFIGURATION (REMOVED) ================= */}
-        {false && (
+        {/* ================= 🤖 PAGE: CHATBOT CONFIGURATION ================= */}
+        {activeTab === 'chatbot' && (
           <div className="space-y-6">
             {/* Header Description */}
             <div className="bg-white rounded-3xl p-6 border border-[#E5D5BC] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">

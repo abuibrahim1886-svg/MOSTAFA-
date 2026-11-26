@@ -174,48 +174,6 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
         </div>
       </div>
 
-      {/* Quick VIP Customer Banner Control */}
-      {settings && setSettings && (
-        <div className="bg-gradient-to-r from-amber-50/90 via-[#FFFDF5] to-orange-50/90 p-5 rounded-3xl border border-amber-300 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-500 to-amber-600 text-white flex items-center justify-center shadow-md flex-shrink-0">
-              <Star size={22} className="fill-white" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h4 className="font-black text-sm text-[#2D1E18]">بنر ترحيب العميل المميز في المنيو (VIP Welcome Banner)</h4>
-                <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
-                  settings.showVipCustomerBanner !== false 
-                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' 
-                    : 'bg-stone-100 text-stone-600 border border-stone-300'
-                }`}>
-                  {settings.showVipCustomerBanner !== false ? 'مفعّل حالياً ويظهر للعملاء' : 'معطّل ومخفي من المنيو'}
-                </span>
-              </div>
-              <p className="text-xs text-stone-600 mt-0.5">
-                إظهار بطاقة الترحيب الفاخرة للعملاء العائدين بأعلى المنيو وبسلة الطلب: (أهلاً بك مجدداً، فلان! 🌟 عميل مميز وتذكير بمشروبه المفضل)
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 self-end sm:self-center flex-shrink-0">
-            <span className="text-xs font-black text-stone-700">
-              {settings.showVipCustomerBanner !== false ? 'تشغيل' : 'إيقاف'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSettings(prev => ({ ...prev, showVipCustomerBanner: !(prev.showVipCustomerBanner !== false) }))}
-              className={`w-14 h-8 rounded-full p-1 transition-colors duration-200 ease-in-out relative flex items-center cursor-pointer ${
-                settings.showVipCustomerBanner !== false ? 'bg-emerald-600 justify-end' : 'bg-stone-300 justify-start'
-              }`}
-              title={settings.showVipCustomerBanner !== false ? 'اضغط لتعطيل البنر' : 'اضغط لتفعيل البنر'}
-            >
-              <span className="w-6 h-6 rounded-full bg-white shadow-md block transition-transform" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* KPI Stats Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         

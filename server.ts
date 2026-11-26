@@ -31,8 +31,20 @@ import {
   initialPopupAd,
   initialSettings,
   initialSystemLogs,
-  initialCoupons
+  initialCoupons,
+  initialChatbotSettings,
+  initialChatbotQAs
 } from "./src/lib/storeConstants";
+import { processAIChat } from "./server/ai";
+import {
+  initCloudSql,
+  saveKeyToCloudSql,
+  saveOrderToCloudSql,
+  saveTableToCloudSql,
+  saveBillToCloudSql
+} from "./server/postgres.ts";
+import { requireAuth, AuthRequest } from "./src/middleware/auth.ts";
+import { getUsers, getOrCreateUser } from "./src/db/users.ts";
 
 const app = express();
 const PORT = 3000;
@@ -78,6 +90,7 @@ io.on("connection", (socket) => {
 
     saveDataToDisk();
     saveKeyToMongo(key, syncStore[key]).catch(() => {});
+    saveKeyToCloudSql(key, syncStore[key]).catch(() => {});
 
     // Broadcast update to all connected clients and tabs
     broadcastSync(key, syncStore[key], senderId);
@@ -103,6 +116,8 @@ io.on("connection", (socket) => {
     saveDataToDisk();
     saveSingleOrderToMongo(newOrder).catch(() => {});
     saveKeyToMongo("orders", updatedOrders).catch(() => {});
+    saveOrderToCloudSql(newOrder).catch(() => {});
+    saveKeyToCloudSql("orders", updatedOrders).catch(() => {});
 
     broadcastSync("orders", updatedOrders, orderData.senderId);
 
@@ -110,8 +125,7 @@ io.on("connection", (socket) => {
     try {
       const settings = syncStore["settings"] || {};
       if (settings.pushAdminNewOrder !== false) {
-        const isTakeaway = Number(newOrder.tableNumber) === 0;
-        const tableLabel = isTakeaway ? "طلب سفري (Takeaway)" : `طاولة #${newOrder.tableNumber}`;
+        const tableLabel = `طاولة #${newOrder.tableNumber}`;
         sendPushToAdmins({
           title: `🛎️ طلب جديد - ${tableLabel}`,
           body: `القيمة: ${newOrder.total} ج.م`,
@@ -312,6 +326,16 @@ function seedDefaultsIfEmpty() {
 
   if (!Array.isArray(syncStore["bill_requests"])) {
     syncStore["bill_requests"] = [];
+    modified = true;
+  }
+
+  if (!syncStore["chatbot_settings"] || typeof syncStore["chatbot_settings"] !== "object") {
+    syncStore["chatbot_settings"] = initialChatbotSettings;
+    modified = true;
+  }
+
+  if (!Array.isArray(syncStore["chatbot_qas"])) {
+    syncStore["chatbot_qas"] = initialChatbotQAs;
     modified = true;
   }
 
@@ -544,6 +568,42 @@ initMongoDB().then(async (database) => {
   console.warn("[MongoDB] Background init error:", err);
 });
 
+// Initialize Cloud SQL (PostgreSQL) in background and hydrate/sync
+initCloudSql(syncStore)
+  .then((success) => {
+    if (success) {
+      console.log("[Cloud SQL] Successfully initialized & loaded from PostgreSQL");
+      saveDataToDisk();
+    }
+  })
+  .catch((err) => {
+    console.warn("[Cloud SQL] Background init error:", err);
+  });
+
+// Authenticated Users API (Firebase Auth + Cloud SQL PostgreSQL)
+app.get("/api/users", requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const allUsers = await getUsers();
+    res.json(allUsers);
+  } catch (error: any) {
+    console.error("Failed to fetch users:", error);
+    res.status(500).json({ error: error.message || "Failed to fetch users" });
+  }
+});
+
+app.post("/api/users/sync-profile", requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!req.user || !req.user.uid) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    const userRecord = await getOrCreateUser(req.user.uid, req.user.email || "user@example.com");
+    res.json(userRecord);
+  } catch (error: any) {
+    console.error("Failed to sync user profile:", error);
+    res.status(500).json({ error: error.message || "Failed to sync user profile" });
+  }
+});
+
 // API: MongoDB Status (GET /api/mongodb-status)
 // API: Debug SyncStore (GET /api/debug-store/:key)
 
@@ -614,13 +674,14 @@ app.post("/api/orders", async (req, res) => {
     broadcastSync("orders", updatedOrders);
     saveSingleOrderToMongo(newOrder).catch(() => {});
     saveKeyToMongo("orders", updatedOrders).catch(() => {});
+    saveOrderToCloudSql(newOrder).catch(() => {});
+    saveKeyToCloudSql("orders", updatedOrders).catch(() => {});
 
     // Send Lock Screen Push Notification to Admin phones
     try {
       const settings = syncStore["settings"] || {};
       if (settings.pushAdminNewOrder !== false) {
-        const isTakeaway = Number(newOrder.tableNumber) === 0;
-        const tableLabel = isTakeaway ? "طلب سفري (Takeaway)" : `طاولة #${newOrder.tableNumber}`;
+        const tableLabel = `طاولة #${newOrder.tableNumber}`;
         const itemsSummary = Array.isArray(newOrder.items) && newOrder.items.length > 0 
           ? newOrder.items.map((i: any) => `${i.quantity}x ${i.menuItem?.name || 'صنف'}`).slice(0, 3).join('، ')
           : 'طلب جديد';
@@ -797,8 +858,8 @@ app.post("/api/bills", async (req, res) => {
     if (!body || body.tableNumber === undefined) return res.status(400).json({ error: "tableNumber is required" });
 
     const tableNum = Number(body.tableNumber);
-    if (tableNum === 0 || isNaN(tableNum)) {
-      return res.status(400).json({ error: "Takeaway orders do not support bill requests" });
+    if (!tableNum || tableNum <= 0 || isNaN(tableNum)) {
+      return res.status(400).json({ error: "Invalid table number" });
     }
     const billId = body.id || `bill_${tableNum}_${Date.now()}`;
     const nowIso = new Date().toISOString();
@@ -1199,6 +1260,8 @@ app.post("/api/restore-default-menu", async (req, res) => {
     syncStore["tables"] = initialTables;
     syncStore["coupons"] = initialCoupons;
     syncStore["system_logs"] = initialSystemLogs;
+    if (!syncStore["chatbot_settings"]) syncStore["chatbot_settings"] = initialChatbotSettings;
+    if (!Array.isArray(syncStore["chatbot_qas"])) syncStore["chatbot_qas"] = initialChatbotQAs;
     
     saveDataToDisk();
 
@@ -1210,6 +1273,8 @@ app.post("/api/restore-default-menu", async (req, res) => {
     await saveKeyToMongo("tables", initialTables);
     await saveKeyToMongo("coupons", initialCoupons);
     await saveKeyToMongo("system_logs", initialSystemLogs);
+    await saveKeyToMongo("chatbot_settings", syncStore["chatbot_settings"]);
+    await saveKeyToMongo("chatbot_qas", syncStore["chatbot_qas"]);
 
     broadcastSync("categories", initialCategories);
     broadcastSync("menu_items", initialMenuItems);
@@ -1219,6 +1284,8 @@ app.post("/api/restore-default-menu", async (req, res) => {
     broadcastSync("tables", initialTables);
     broadcastSync("coupons", initialCoupons);
     broadcastSync("system_logs", initialSystemLogs);
+    broadcastSync("chatbot_settings", syncStore["chatbot_settings"]);
+    broadcastSync("chatbot_qas", syncStore["chatbot_qas"]);
 
     res.json({
       success: true,
@@ -1500,8 +1567,9 @@ app.post("/api/sync/:key", async (req, res) => {
     
     saveDataToDisk();
 
-    // Async save to MongoDB
+    // Async save to MongoDB and Cloud SQL
     saveKeyToMongo(key, syncStore[key]).catch(() => {});
+    saveKeyToCloudSql(key, syncStore[key]).catch(() => {});
 
     // Broadcast to all connected clients with senderId
     broadcastSync(key, syncStore[key], senderId);
@@ -1798,8 +1866,8 @@ app.post("/api/tables/request-bill", async (req, res) => {
   try {
     const { tableNumber, deviceId, customerName } = req.body;
     const tNum = Number(tableNumber);
-    if (tNum === 0 || isNaN(tNum)) {
-      return res.json({ success: false, message: "Takeaway orders do not support bill requests" });
+    if (!tNum || tNum <= 0 || isNaN(tNum)) {
+      return res.json({ success: false, message: "Invalid table number" });
     }
 
     const nowIso = new Date().toISOString();
@@ -1896,6 +1964,10 @@ app.post("/api/tables/request-bill", async (req, res) => {
     saveKeyToMongo("orders", updatedOrders).catch(() => {});
     saveKeyToMongo("bill_requests", updatedBills).catch(() => {});
     saveSingleBillToMongo(newBill).catch(() => {});
+    saveBillToCloudSql(newBill).catch(() => {});
+    saveKeyToCloudSql("bill_requests", updatedBills).catch(() => {});
+    saveKeyToCloudSql("tables", updatedTables).catch(() => {});
+    saveKeyToCloudSql("orders", updatedOrders).catch(() => {});
 
     broadcastSync("tables", updatedTables, "server-api");
     broadcastSync("orders", updatedOrders, "server-api");
@@ -2195,6 +2267,39 @@ app.post("/api/tables/transfer-respond", (req, res) => {
     }
   });
 
+// 9. Smart Chatbot AI Endpoint
+const handleChatbotRequest = async (req: express.Request, res: express.Response) => {
+  try {
+    const { tableNumber, isBrowsingOnly, message, history } = req.body || {};
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ success: false, error: "Message is required" });
+    }
+
+    const result = await processAIChat({
+      tableNumber: Number(tableNumber) || 0,
+      isBrowsingOnly: Boolean(isBrowsingOnly),
+      message: message.trim(),
+      history: Array.isArray(history) ? history : [],
+      syncStore,
+      saveDataToDisk,
+      saveKeyToMongo,
+      broadcastSync,
+      sendPushToAdmins
+    });
+
+    return res.json(result);
+  } catch (err: any) {
+    console.error("[AI Chat Endpoint Error]:", err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || "Failed to process chat message"
+    });
+  }
+};
+
+app.post("/api/ai/chat", handleChatbotRequest);
+app.post("/api/chatbot", handleChatbotRequest);
+
 // API Route: SSE Stream GET /api/sync-stream
 app.get("/api/sync-stream", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
@@ -2235,7 +2340,9 @@ function getBootstrapDataScript(): string {
     'customers',
     'reviews',
     'orders',
-    'bill_requests'
+    'bill_requests',
+    'chatbot_settings',
+    'chatbot_qas'
   ];
   for (const k of keysToInclude) {
     if (syncStore[k] !== undefined) {

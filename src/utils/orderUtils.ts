@@ -72,8 +72,7 @@ export function normalizeOrder(order: any, fallbackMenuItems?: MenuItem[] | Map<
     };
   });
 
-  const tNum = typeof order.tableNumber === 'number' ? order.tableNumber : (parseInt(order.tableNumber, 10) || 0);
-  const isTakeaway = tNum === 0;
+  const tNum = typeof order.tableNumber === 'number' ? order.tableNumber : (parseInt(order.tableNumber, 10) || 1);
 
   const itemsTotal = normalizedItems.reduce((s: number, it: any) => s + ((it.menuItem?.price || 0) * (it.quantity || 1)), 0);
   const orderRawTotal = typeof order.total === 'number' ? order.total : parseFloat(order.total);
@@ -87,8 +86,8 @@ export function normalizeOrder(order: any, fallbackMenuItems?: MenuItem[] | Map<
     total: finalTotal,
     status: order.status || 'pending',
     createdAt: order.createdAt || new Date().toISOString(),
-    billRequested: isTakeaway ? false : Boolean(order.billRequested),
-    billRequestedAt: isTakeaway ? undefined : order.billRequestedAt
+    billRequested: Boolean(order.billRequested),
+    billRequestedAt: order.billRequestedAt
   };
 }
 

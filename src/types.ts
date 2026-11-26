@@ -292,7 +292,6 @@ export interface SystemSettings {
   autoDetectBrowserLanguage?: boolean; // التبديل التلقائي بناءً على إعدادات متصفح العميل
   showLanguageToggleInMenu?: boolean; // إظهار زر تبديل اللغة في واجهة العميل
   allowDirectTableSelection?: boolean; // إمكانية اختيار الطاولة يدويًا للعملاء عند الدخول بدون QR code
-  allowTakeawayOrder?: boolean; // تفعيل طلبات التيك أواي للعملاء بدون طاولة
   developerPassword?: string; // كلمة سر خانة المطور واللوج المعقد (افتراضي 1234)
 }
 

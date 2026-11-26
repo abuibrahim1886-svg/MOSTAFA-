@@ -10,7 +10,9 @@ import {
   SystemSettings,
   Coupon,
   Customer,
-  CustomerReview
+  CustomerReview,
+  ChatbotSettings,
+  ChatbotQA
 } from '../types';
 import { formatEgyptianPhoneNumber } from '../utils/orderUtils';
 import { clientUiTranslations, autoTranslateArabicToEnglish, autoTranslateCustomerName } from '../utils/translation';
@@ -68,7 +70,8 @@ import {
   Heart,
   Award,
   UtensilsCrossed,
-  Utensils
+  Utensils,
+  Bot
 } from 'lucide-react';
 
 interface ClientMenuProps {
@@ -86,6 +89,8 @@ interface ClientMenuProps {
   coupons?: Coupon[];
   customers?: Customer[];
   reviews?: CustomerReview[];
+  chatbotSettings?: ChatbotSettings;
+  chatbotQAs?: ChatbotQA[];
   onSubmitReview?: (review: Omit<CustomerReview, 'id' | 'createdAt' | 'status'>) => void;
   onPlaceOrder: (order: { 
     tableNumber: number; 
@@ -125,6 +130,8 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
   coupons = [],
   customers = [],
   reviews = [],
+  chatbotSettings,
+  chatbotQAs = [],
   onSubmitReview,
   onPlaceOrder,
   onRequestBill,
@@ -241,6 +248,100 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
   const [isActivatingPush, setIsActivatingPush] = useState(false);
   const [waiterCalled, setWaiterCalled] = useState(false);
   const [isCallingWaiter, setIsCallingWaiter] = useState(false);
+
+  // Floating Chatbot state
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [isChatLoading, setIsChatLoading] = useState(false);
+  const [chatMessages, setChatMessages] = useState<Array<{
+    id: string;
+    role: 'user' | 'model';
+    text: string;
+    action?: string;
+    executed?: boolean;
+  }>>([]);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const welcomeText = chatbotSettings?.welcomeMessage || (language === 'en'
+      ? 'Welcome! How can I help you today?'
+      : 'أهلاً بك في مقهانا الراقي! كيف يمكنني مساعدتك اليوم؟');
+    setChatMessages(prev => {
+      if (prev.length === 0) {
+        return [{ id: 'welcome', role: 'model', text: welcomeText }];
+      }
+      if (prev.length === 1 && prev[0].id === 'welcome') {
+        return [{ id: 'welcome', role: 'model', text: welcomeText }];
+      }
+      return prev;
+    });
+  }, [chatbotSettings?.welcomeMessage, language]);
+
+  useEffect(() => {
+    if (isChatOpen && chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [chatMessages, isChatOpen, isChatLoading]);
+
+  const handleSendChatMessage = async (textToSend?: string) => {
+    const msg = (textToSend ?? chatInput).trim();
+    if (!msg || isChatLoading) return;
+    if (!textToSend) setChatInput('');
+
+    const userEntry = { id: `u-${Date.now()}`, role: 'user' as const, text: msg };
+    const updatedHistory = [...chatMessages, userEntry];
+    setChatMessages(updatedHistory);
+    setIsChatLoading(true);
+
+    try {
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tableNumber: currentTableNum,
+          isBrowsingOnly: isViewOnly || isBrowsingOnly || currentTableNum <= 0,
+          message: msg,
+          history: updatedHistory.slice(-8).map(m => ({ role: m.role, text: m.text }))
+        })
+      });
+      const data = await res.json();
+      const replyText = data?.reply || chatbotSettings?.fallbackMessage || (
+        language === 'en'
+          ? 'Sorry, I could not process that right now. Please try again.'
+          : 'عذراً، لم أتمكن من معالجة رسالتك الآن. يرجى المحاولة مرة أخرى.'
+      );
+      setChatMessages(prev => [
+        ...prev,
+        {
+          id: `b-${Date.now()}`,
+          role: 'model',
+          text: replyText,
+          action: data?.action,
+          executed: Boolean(data?.executed)
+        }
+      ]);
+    } catch {
+      const activeQAs = (chatbotQAs || []).filter(q => q.active);
+      const localMatch = activeQAs.find(q =>
+        msg.toLowerCase().includes(q.question.toLowerCase()) ||
+        q.question.toLowerCase().includes(msg.toLowerCase())
+      );
+      setChatMessages(prev => [
+        ...prev,
+        {
+          id: `b-${Date.now()}`,
+          role: 'model',
+          text: localMatch?.reply || chatbotSettings?.fallbackMessage || (
+            language === 'en'
+              ? 'Connection issue occurred. Please browse the menu or call the waiter.'
+              : 'حدث تعذر مؤقت في الاتصال. يمكنك اختيار أحد الأسئلة الشائعة أو استدعاء الويتر.'
+          )
+        }
+      ]);
+    } finally {
+      setIsChatLoading(false);
+    }
+  };
 
   const handleActivatePush = async () => {
     setIsActivatingPush(true);
@@ -507,13 +608,13 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
 
   // Current table session and lock state
   const currentTableInfo = (tables || []).find(t => Number(t.tableNumber) === Number(currentTableNum));
-  const activeTableOrders = (orders || []).filter(
-    o => Number(o.tableNumber) === Number(currentTableNum) && o.status !== 'cancelled' && o.status !== 'completed' && !(o as any).settled
-  );
+  const activeTableOrders = Number(currentTableNum) > 0
+    ? (orders || []).filter(
+        o => Number(o.tableNumber) === Number(currentTableNum) && o.status !== 'cancelled' && o.status !== 'completed' && !(o as any).settled
+      )
+    : [];
   // Session orders for active check (includes all active non-settled, non-cancelled orders)
-  const allSessionOrders = (orders || []).filter(
-    o => Number(o.tableNumber) === Number(currentTableNum) && o.status !== 'cancelled' && o.status !== 'completed' && !(o as any).settled
-  );
+  const allSessionOrders = activeTableOrders;
 
   // Helper to accurately determine if a specific table is truly occupied by active orders
   const isTableTrulyOccupied = useCallback((t?: TableInfo) => {
@@ -695,24 +796,28 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
   const prevOrdersStatusRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
-    const tableOrders = (orders || []).filter(o => o.tableNumber === currentTableNum);
+    if (Number(currentTableNum) <= 0) return;
+    const tableOrders = (orders || []).filter(o => Number(o.tableNumber) === Number(currentTableNum));
     tableOrders.forEach(o => {
       const prevStatus = prevOrdersStatusRef.current[o.id];
       if (prevStatus && prevStatus !== o.status) {
-        // Status changed (visual notification only, no sounds)
         if (o.status === 'preparing') {
           setLiveNotification({
             id: o.id,
-            title: 'المطبخ بدأ بتحضير طلبك!',
-            message: `طلبك رقم #${o.id.slice(-4)} قيد التجهيز الآن بكل حب وعناية.`,
+            title: language === 'en' ? 'Stage 1: Kitchen Started Preparing!' : 'المرحلة 1: تم استلام الطلب وبدأ التحضير!',
+            message: language === 'en'
+              ? `Order #${o.id.slice(-4)} is now being freshly prepared by our kitchen.`
+              : `طلبك رقم #${o.id.slice(-4)} قيد التجهيز الآن بكل عناية.`,
             type: 'preparing'
           });
           setTimeout(() => setLiveNotification(null), 6000);
-        } else if (o.status === 'ready') {
+        } else if (o.status === 'ready' || o.status === 'delivered') {
           setLiveNotification({
             id: o.id,
-            title: 'طلبك جاهز ولذيذ!',
-            message: `تم تجهيز طلبك رقم #${o.id.slice(-4)} وهو في طريقه لطاولتك الآن.`,
+            title: language === 'en' ? 'Stage 2: Order Prepared & Delivered!' : 'المرحلة 2: تم تجهيز الطلب وتسليمه!',
+            message: language === 'en'
+              ? `Order #${o.id.slice(-4)} is ready and delivered to your table. Enjoy!`
+              : `تم تجهيز طلبك رقم #${o.id.slice(-4)} وتسليمه لطاولتك الآن، بالهناء والشفاء.`,
             type: 'ready'
           });
           setTimeout(() => setLiveNotification(null), 6000);
@@ -720,7 +825,7 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
       }
       prevOrdersStatusRef.current[o.id] = o.status;
     });
-  }, [orders, currentTableNum]);
+  }, [orders, currentTableNum, language]);
 
   // Logo secret click counter for discreet admin access
   const [logoClicks, setLogoClicks] = useState(0);
@@ -1079,7 +1184,7 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
   const selectedCategory = (processedCategories || []).find(c => c.id === selectedCategoryId);
 
   // Locked Table Screen Return
-  if (isSessionLockedByOther && !isBrowsingOnly) {
+  if (isSessionLockedByOther && !isBrowsingOnly && !isViewOnly) {
     return (
       <div className="min-h-screen bg-[#1F1915] text-[#FDFBF7] flex flex-col items-center justify-center p-6 text-center" style={{ direction: 'rtl' }}>
         <div className="bg-[#2D211A] border border-[#D4A373]/30 rounded-3xl p-8 max-w-sm w-full shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-200">
@@ -1520,31 +1625,54 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
                       ) : null}
                     </div>
 
-                    {/* 2. Unified Check & Bill Action - Only visible when there are active unpaid orders for this table */}
-                    {Number(currentTableNum) !== 0 && allSessionOrders.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowDigitalCheck(true)}
-                        className={`text-xs font-black px-3.5 py-1.5 rounded-2xl border transition-all flex items-center gap-2 shadow-xs active:scale-95 ${
-                          isBillRequested
-                            ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse'
-                            : 'bg-[#3D271D] hover:bg-[#2A1D15] text-amber-100 border-[#2A1D15]'
-                        }`}
-                        title="عرض الشيك وطلب الحساب"
-                      >
-                        <Receipt size={14} className={isBillRequested ? 'text-amber-700' : 'text-[#D4A373]'} />
-                        <span>
-                          {isBillRequested
-                            ? 'الشيك (جاري إحضار الحساب...)'
-                            : 'عرض الشيك وطلب الحساب'}
-                        </span>
-                        {allSessionOrders.length > 0 && (
-                          <span className="bg-[#D4A373] text-[#2A1D15] text-[10px] font-black px-2 py-0.5 rounded-full shadow-2xs">
-                            {allSessionOrders.reduce((sum, o) => sum + o.total, 0)} {currency}
+                    {/* 2. Waiter Call & Unified Check Actions */}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {Number(currentTableNum) > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleCallWaiter}
+                          disabled={isCallingWaiter || waiterCalled}
+                          className={`text-xs font-black px-3 py-1.5 rounded-2xl border transition-all flex items-center gap-1.5 shadow-2xs active:scale-95 ${
+                            waiterCalled
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-white hover:bg-stone-50 text-[#3D271D] border-[#DFD1BD]'
+                          }`}
+                          title={language === 'en' ? 'Call Waiter' : 'استدعاء الويتر للطاولة'}
+                        >
+                          <BellRing size={13} className={waiterCalled ? 'text-emerald-600' : 'text-[#BA8E58]'} />
+                          <span>
+                            {waiterCalled
+                              ? (language === 'en' ? 'Waiter Notified ✓' : 'تم نداء الويتر ✓')
+                              : (language === 'en' ? 'Call Waiter' : 'نداء الويتر')}
                           </span>
-                        )}
-                      </button>
-                    )}
+                        </button>
+                      )}
+
+                      {Number(currentTableNum) !== 0 && allSessionOrders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowDigitalCheck(true)}
+                          className={`text-xs font-black px-3.5 py-1.5 rounded-2xl border transition-all flex items-center gap-2 shadow-xs active:scale-95 ${
+                            isBillRequested
+                              ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse'
+                              : 'bg-[#3D271D] hover:bg-[#2A1D15] text-amber-100 border-[#2A1D15]'
+                          }`}
+                          title={language === 'en' ? 'View Check & Request Bill' : 'عرض الشيك وطلب الحساب'}
+                        >
+                          <Receipt size={14} className={isBillRequested ? 'text-amber-700' : 'text-[#D4A373]'} />
+                          <span>
+                            {isBillRequested
+                              ? (language === 'en' ? 'Bill Requested...' : 'الشيك (جاري إحضار الحساب...)')
+                              : (language === 'en' ? 'Check & Bill' : 'عرض الشيك وطلب الحساب')}
+                          </span>
+                          {allSessionOrders.length > 0 && (
+                            <span className="bg-[#D4A373] text-[#2A1D15] text-[10px] font-black px-2 py-0.5 rounded-full shadow-2xs tabular-nums">
+                              {allSessionOrders.reduce((sum, o) => sum + o.total, 0)} {currency}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
@@ -1680,7 +1808,7 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
       <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
 
         {/* Single Active Session Lock Warning Alert */}
-        {isSessionLockedByOther && !isBrowsingOnly && (
+        {isSessionLockedByOther && !isBrowsingOnly && !isViewOnly && (
           <div className="bg-gradient-to-r from-rose-900 via-stone-900 to-rose-950 text-white p-5 rounded-3xl shadow-xl border border-rose-500/40 space-y-3 animate-in fade-in duration-300">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-400/30 flex items-center justify-center flex-shrink-0">
@@ -1800,6 +1928,288 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
               <X size={18} />
             </button>
           </div>
+        )}
+
+        {/* ================= CUSTOMER LIVE ORDER STAGES TRACKER ================= */}
+        {!isViewOnly && !isBrowsingOnly && currentTableNum > 0 && activeTableOrders.length > 0 && (
+          <section className="bg-[#fffdfa] rounded-3xl border border-[#DFD1BD] shadow-md overflow-hidden">
+            {/* Section Header */}
+            <div className="px-4 py-3.5 sm:px-5 bg-gradient-to-r from-[#2A1D15] via-[#3D271D] to-[#2A1D15] text-white flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-[#D4A373] text-[#2A1D15] flex items-center justify-center shadow-sm">
+                  <ChefHat size={18} />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-black text-sm sm:text-base text-amber-100">
+                      {language === 'en' ? 'Your Order Stages & Live Tracking' : 'متابعة طلباتك ومراحل التحضير'}
+                    </h2>
+                    <span className="bg-[#D4A373] text-[#2A1D15] text-[10px] font-black px-2 py-0.5 rounded-full tabular-nums">
+                      {activeTableOrders.length}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-300">
+                    {language === 'en'
+                      ? `${tableLabel} • Live updates from the kitchen`
+                      : `${tableLabel} • تحديثات مباشرة لحالة طلبك من المطبخ`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {isPushSupported() && !clientPushSubscribed && settings.pushClientOrderStatus !== false && (
+                  <button
+                    type="button"
+                    onClick={handleActivatePush}
+                    disabled={isActivatingPush}
+                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-amber-100 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <BellRing size={13} />
+                    <span>{isActivatingPush ? '...' : (language === 'en' ? 'Notify Me' : 'تفعيل إشعارات الحالة')}</span>
+                  </button>
+                )}
+                {clientPushSubscribed && (
+                  <span className="px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[10px] font-bold flex items-center gap-1">
+                    <CheckCircle2 size={12} />
+                    <span>{language === 'en' ? 'Alerts Active' : 'الإشعارات مفعلة'}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Active Orders List */}
+            <div className="p-4 sm:p-5 space-y-4">
+              {activeTableOrders.map((order) => {
+                const isPending = order.status === 'pending';
+                const isPreparing = order.status === 'preparing';
+                const isDelivered = order.status === 'delivered' || order.status === 'ready';
+
+                const stageIndex = isDelivered ? 3 : isPreparing ? 2 : 1;
+
+                const statusBadge = isDelivered
+                  ? {
+                      text: language === 'en' ? 'Stage 2: Prepared & Delivered' : 'المرحلة 2: تم التجهيز والتسليم',
+                      cls: 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                    }
+                  : isPreparing
+                  ? {
+                      text: language === 'en' ? 'Stage 1: Preparing Now' : 'المرحلة 1: تم الاستلام وبدء التحضير',
+                      cls: 'bg-blue-100 text-blue-900 border-blue-300'
+                    }
+                  : {
+                      text: language === 'en' ? 'Sent • Awaiting Kitchen' : 'بانتظار استلام المطبخ',
+                      cls: 'bg-amber-100 text-amber-900 border-amber-300'
+                    };
+
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-2xl border border-[#E5D5BC] bg-[#FAF7F2]/70 p-4 space-y-3.5 shadow-2xs"
+                  >
+                    {/* Order Top Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E5D5BC]/70">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-black text-xs sm:text-sm text-[#2D1E18] bg-white px-2.5 py-1 rounded-xl border border-[#DFD1BD] tabular-nums">
+                          #{order.id.slice(-4)}
+                        </span>
+                        <span className={`text-[11px] font-black px-2.5 py-1 rounded-xl border ${statusBadge.cls}`}>
+                          {statusBadge.text}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 text-[11px] text-stone-600 font-bold">
+                        <span className="flex items-center gap-1">
+                          <Clock size={12} className="text-[#8C6D48]" />
+                          {new Date(order.createdAt).toLocaleTimeString(language === 'en' ? 'en-US' : 'ar-EG', {
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </span>
+                        <span className="text-[#3D271D] font-black text-xs sm:text-sm tabular-nums">
+                          {order.total} {currency}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 3-Step Sequential Order Stages Stepper */}
+                    <div className="bg-white rounded-2xl p-3 sm:p-3.5 border border-stone-200/80 space-y-3">
+                      <div className="grid grid-cols-3 gap-2 relative">
+                        {/* Step 1: Order Sent (Pending) */}
+                        <div className="flex flex-col items-center text-center gap-1.5 relative z-10">
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center border-2 transition-all ${
+                            stageIndex >= 1
+                              ? isPending
+                                ? 'bg-amber-500 text-white border-amber-200 shadow-sm'
+                                : 'bg-emerald-600 text-white border-emerald-200'
+                              : 'bg-stone-100 text-stone-400 border-stone-200'
+                          }`}>
+                            {stageIndex > 1 ? <Check size={16} /> : <Clock size={16} />}
+                          </div>
+                          <div>
+                            <p className={`text-[10px] sm:text-xs font-black ${
+                              isPending ? 'text-amber-900' : 'text-emerald-800'
+                            }`}>
+                              {language === 'en' ? 'Order Sent' : 'تم إرسال الطلب'}
+                            </p>
+                            <p className="text-[9px] text-stone-500 hidden sm:block">
+                              {language === 'en' ? 'Received by system' : 'وصل للكاشير والمطبخ'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Step 2: Stage 1 - Preparing */}
+                        <div className="flex flex-col items-center text-center gap-1.5 relative z-10">
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center border-2 transition-all ${
+                            isPreparing
+                              ? 'bg-blue-600 text-white border-blue-200 shadow-md animate-pulse'
+                              : isDelivered
+                              ? 'bg-emerald-600 text-white border-emerald-200'
+                              : 'bg-stone-100 text-stone-400 border-stone-200'
+                          }`}>
+                            {isDelivered ? <Check size={16} /> : <ChefHat size={16} />}
+                          </div>
+                          <div>
+                            <p className={`text-[10px] sm:text-xs font-black ${
+                              isPreparing ? 'text-blue-900' : isDelivered ? 'text-emerald-800' : 'text-stone-400'
+                            }`}>
+                              {language === 'en' ? 'Stage 1: Preparing' : 'المرحلة 1: قيد التحضير'}
+                            </p>
+                            <p className="text-[9px] text-stone-500 hidden sm:block">
+                              {language === 'en' ? 'Chef is preparing' : 'بدأ الشيف بالتجهيز'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Step 3: Stage 2 - Prepared & Delivered */}
+                        <div className="flex flex-col items-center text-center gap-1.5 relative z-10">
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center border-2 transition-all ${
+                            isDelivered
+                              ? 'bg-emerald-600 text-white border-emerald-200 shadow-md'
+                              : 'bg-stone-100 text-stone-400 border-stone-200'
+                          }`}>
+                            <CheckCircle2 size={16} />
+                          </div>
+                          <div>
+                            <p className={`text-[10px] sm:text-xs font-black ${
+                              isDelivered ? 'text-emerald-900' : 'text-stone-400'
+                            }`}>
+                              {language === 'en' ? 'Stage 2: Delivered' : 'المرحلة 2: تم التسليم'}
+                            </p>
+                            <p className="text-[9px] text-stone-500 hidden sm:block">
+                              {language === 'en' ? 'Served to your table' : 'على طاولتك الآن'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Progress Bar Track */}
+                      <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            isDelivered ? 'bg-emerald-600 w-full' : isPreparing ? 'bg-blue-600 w-2/3' : 'bg-amber-500 w-1/3'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Live Stage Note */}
+                      <p className="text-[11px] font-bold text-stone-600 text-center">
+                        {isDelivered
+                          ? (language === 'en'
+                              ? 'Your order has been prepared and delivered to your table. Enjoy!'
+                              : 'تم تجهيز طلبك وتسليمه لطاولتك بنجاح! نتمنى لك وقتاً ممتعاً.')
+                          : isPreparing
+                          ? (language === 'en'
+                              ? 'Stage 1 active: Our kitchen team is preparing your items right now.'
+                              : 'المرحلة 1 نشطة: تم استلام طلبك والمطبخ يقوم بتحضيره الآن.')
+                          : (language === 'en'
+                              ? 'Waiting for kitchen confirmation — you can still modify or cancel items.'
+                              : 'طلبك في انتظار استلام المطبخ — يمكنك تعديل الأصناف أو إلغاء الطلب قبل بدء التحضير.')}
+                      </p>
+                    </div>
+
+                    {/* Items Breakdown */}
+                    <div className="space-y-1.5">
+                      {(order.items || []).map((ci, idx) => {
+                        const itemId = ci?.menuItem?.id || (ci as any)?.menuItemId || (ci as any)?.id || `item_${idx}`;
+                        const itemName = ci?.menuItem
+                          ? getItemName(ci.menuItem)
+                          : ((ci as any)?.name || 'صنف');
+                        const itemPrice = ci?.menuItem?.price ?? (ci as any)?.price ?? 0;
+
+                        return (
+                          <div
+                            key={`${order.id}-${itemId}-${idx}`}
+                            className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-stone-200/80 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-6 h-6 rounded-lg bg-[#EEDEC6] text-[#3D271D] font-black flex items-center justify-center text-[11px] flex-shrink-0 tabular-nums">
+                                {ci.quantity}×
+                              </span>
+                              <div className="min-w-0">
+                                <span className="font-bold text-[#2D1E18] truncate block">{itemName}</span>
+                                {ci.notes && (
+                                  <span className="text-[10px] text-stone-500 block truncate">{ci.notes}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <span className="font-black text-stone-700 tabular-nums">
+                                {itemPrice * (ci.quantity || 1)} {currency}
+                              </span>
+                              {isPending && onRemoveOrderItem && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRemoveOrderItem(order.id, itemId)}
+                                  className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  title={language === 'en' ? 'Remove item' : 'حذف الصنف قبل التحضير'}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Order Actions Footer */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handlePrintOrderReceipt(order)}
+                          className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-200 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Printer size={13} />
+                          <span>{language === 'en' ? 'Print Receipt' : 'طباعة الإيصال'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowDigitalCheck(true)}
+                          className="px-3 py-1.5 rounded-xl bg-[#EEDEC6]/70 hover:bg-[#EEDEC6] text-[#3D271D] border border-[#DFD1BD] text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Receipt size={13} />
+                          <span>{language === 'en' ? 'Digital Check' : 'الشيك والحساب'}</span>
+                        </button>
+                      </div>
+
+                      {isPending && onCancelOrder && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelOrderId(order.id)}
+                          className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-black flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <X size={13} />
+                          <span>{language === 'en' ? 'Cancel Order' : 'إلغاء الطلب'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
 
             {/* Special Offers Carousel with Arrows and Touch Swipe */}
@@ -3195,6 +3605,246 @@ export const ClientMenu: React.FC<ClientMenuProps> = ({
             <X size={16} />
           </button>
         </div>
+      )}
+
+      {/* Confirm Cancel Order Modal */}
+      {confirmCancelOrderId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-[#fffdfa] w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-stone-200 space-y-4 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
+              <AlertTriangle size={24} />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-black text-base text-[#2D1E18]">
+                {language === 'en' ? 'Cancel Pending Order?' : 'تأكيد إلغاء الطلب؟'}
+              </h3>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                {language === 'en'
+                  ? `Are you sure you want to cancel order #${confirmCancelOrderId.slice(-4)} before kitchen preparation begins?`
+                  : `هل أنت متأكد من إلغاء الطلب رقم #${confirmCancelOrderId.slice(-4)} قبل بدء التحضير في المطبخ؟`}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onCancelOrder) {
+                    onCancelOrder(confirmCancelOrderId);
+                    setShowCancelSuccess(true);
+                    setTimeout(() => setShowCancelSuccess(false), 4000);
+                  }
+                  setConfirmCancelOrderId(null);
+                }}
+                className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-sm transition-colors cursor-pointer"
+              >
+                {language === 'en' ? 'Yes, Cancel' : 'نعم، إلغاء الطلب'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCancelOrderId(null)}
+                className="py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 font-bold text-xs transition-colors cursor-pointer"
+              >
+                {language === 'en' ? 'Keep Order' : 'تراجع وإبقاء الطلب'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Customer AI Chatbot Launcher & Interactive Drawer */}
+      {chatbotSettings?.enabled !== false && (
+        <>
+          {!isChatOpen && (
+            <button
+              type="button"
+              onClick={() => setIsChatOpen(true)}
+              className={`fixed ${
+                cart.length > 0 && !isViewOnly && !isBrowsingOnly ? 'bottom-24' : 'bottom-5'
+              } left-4 z-40 flex items-center gap-2.5 pl-3.5 pr-2 py-2 rounded-full bg-[#2A1D15] hover:bg-[#3D271D] text-white shadow-2xl border border-[#D4A373]/60 transition-all hover:scale-105 active:scale-95 cursor-pointer ${
+                !chatbotSettings?.disableAnimation ? 'animate-bounce' : ''
+              }`}
+              title={chatbotSettings?.botName || (language === 'en' ? 'Smart Assistant' : 'المساعد الذكي')}
+            >
+              <div className="relative flex-shrink-0">
+                <img
+                  src={chatbotSettings?.botAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80'}
+                  alt={chatbotSettings?.botName || 'Bot'}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80';
+                  }}
+                  className="w-10 h-10 rounded-full object-cover border-2 border-[#D4A373]"
+                />
+                <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#2A1D15]" />
+              </div>
+              <div className="text-right hidden sm:block">
+                <span className="text-xs font-black text-amber-100 block leading-tight">
+                  {chatbotSettings?.botName || (language === 'en' ? 'Smart Assistant' : 'المساعد الذكي')}
+                </span>
+                <span className="text-[10px] text-[#D4A373] font-bold block">
+                  {language === 'en' ? 'Ask or order' : 'اسأل أو اطلب الآن'}
+                </span>
+              </div>
+              <Bot size={16} className="text-[#D4A373] sm:hidden" />
+            </button>
+          )}
+
+          {isChatOpen && (
+            <div className="fixed bottom-4 left-4 right-4 sm:right-auto sm:w-96 z-50 bg-[#fffdfa] rounded-3xl shadow-2xl border border-[#D4A373]/60 overflow-hidden flex flex-col max-h-[82vh] animate-in slide-in-from-bottom-4 duration-200">
+              {/* Chat Header */}
+              <div className="p-3.5 bg-gradient-to-r from-[#2A1D15] via-[#3D271D] to-[#2A1D15] text-white flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="relative flex-shrink-0">
+                    <img
+                      src={chatbotSettings?.botAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80'}
+                      alt={chatbotSettings?.botName || 'Bot'}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80';
+                      }}
+                      className="w-10 h-10 rounded-full object-cover border-2 border-[#D4A373]"
+                    />
+                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 border border-[#2A1D15]" />
+                  </div>
+                  <div>
+                    <h4 className="font-black text-sm text-amber-100 leading-tight">
+                      {chatbotSettings?.botName || (language === 'en' ? 'Smart Assistant' : 'المساعد الذكي')}
+                    </h4>
+                    <p className="text-[10px] text-stone-300">
+                      {!isViewOnly && !isBrowsingOnly && currentTableNum > 0
+                        ? tableShortLabel
+                        : (language === 'en' ? 'Menu Assistant' : 'مساعد المنيو والاستفسارات')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const welcomeText = chatbotSettings?.welcomeMessage || (language === 'en'
+                        ? 'Welcome! How can I help you today?'
+                        : 'أهلاً بك في مقهانا الراقي! كيف يمكنني مساعدتك اليوم؟');
+                      setChatMessages([{ id: 'welcome', role: 'model', text: welcomeText }]);
+                    }}
+                    className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-stone-200 transition-colors cursor-pointer"
+                    title={language === 'en' ? 'Reset Chat' : 'بدء محادثة جديدة'}
+                  >
+                    <RotateCcw size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsChatOpen(false)}
+                    className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                    title={language === 'en' ? 'Close' : 'إغلاق'}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Chat Messages Scroll Area */}
+              <div
+                ref={chatScrollRef}
+                className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#FAF7F2] min-h-[240px] max-h-[340px]"
+              >
+                {chatMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex items-end gap-2 ${
+                      msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'
+                    }`}
+                  >
+                    {msg.role === 'model' && (
+                      <img
+                        src={chatbotSettings?.botAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80'}
+                        alt="bot"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80';
+                        }}
+                        className="w-6 h-6 rounded-full object-cover border border-[#D4A373]/60 flex-shrink-0"
+                      />
+                    )}
+                    <div
+                      className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-2xs whitespace-pre-line ${
+                        msg.role === 'user'
+                          ? 'bg-[#3D271D] text-white rounded-br-none'
+                          : 'bg-white text-[#2D1E18] border border-[#E5D5BC] rounded-bl-none'
+                      }`}
+                    >
+                      {msg.text}
+                      {msg.executed && msg.action === 'add_items' && (
+                        <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black">
+                          <CheckCircle2 size={11} />
+                          <span>{language === 'en' ? 'Added to kitchen orders' : 'تم إرسال الطلب للمطبخ'}</span>
+                        </span>
+                      )}
+                      {msg.executed && msg.action === 'request_bill' && (
+                        <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-black">
+                          <Receipt size={11} />
+                          <span>{language === 'en' ? 'Bill requested' : 'تم طلب الشيك'}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {isChatLoading && (
+                  <div className="flex items-center gap-2 text-xs text-stone-500 font-bold">
+                    <img
+                      src={chatbotSettings?.botAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80'}
+                      alt="bot"
+                      className="w-6 h-6 rounded-full object-cover border border-[#D4A373]/60 flex-shrink-0"
+                    />
+                    <div className="bg-white border border-[#E5D5BC] px-3.5 py-2 rounded-2xl text-stone-500 animate-pulse">
+                      {language === 'en' ? 'Typing...' : 'جاري الكتابة...'}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Suggestions from Admin QAs */}
+              {(chatbotQAs || []).filter(qa => qa.active).length > 0 && (
+                <div className="px-3 py-2 bg-white border-t border-[#E5D5BC]/70 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+                  {(chatbotQAs || []).filter(qa => qa.active).map((qa) => (
+                    <button
+                      key={qa.id}
+                      type="button"
+                      onClick={() => handleSendChatMessage(qa.question)}
+                      disabled={isChatLoading}
+                      className="px-2.5 py-1 rounded-xl bg-[#FAF7F2] hover:bg-[#EEDEC6] text-[#3D271D] border border-[#DFD1BD] text-[10px] font-bold whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      {qa.question}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Chat Input Form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSendChatMessage();
+                }}
+                className="p-3 bg-white border-t border-[#E5D5BC] flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={t.typeMessage || (language === 'en' ? 'Type your message...' : 'اكتب رسالتك أو طلبك هنا...')}
+                  className="flex-1 px-3.5 py-2.5 bg-[#FAF7F2] border border-[#DFD1BD] rounded-xl text-xs text-[#2D1E18] focus:outline-none focus:ring-2 focus:ring-[#BA8E58]"
+                />
+                <button
+                  type="submit"
+                  disabled={!chatInput.trim() || isChatLoading}
+                  className="w-9 h-9 rounded-xl bg-[#3D271D] hover:bg-[#2A1D15] disabled:bg-stone-300 text-white flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer"
+                  title={language === 'en' ? 'Send' : 'إرسال'}
+                >
+                  <Send size={14} />
+                </button>
+              </form>
+            </div>
+          )}
+        </>
       )}
 
       {/* Printable Thermal Receipt for Customer Browser */}

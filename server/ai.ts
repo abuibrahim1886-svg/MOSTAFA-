@@ -17,6 +17,7 @@ if (apiKey) {
 
 export interface ProcessAIChatOptions {
   tableNumber: number;
+  isBrowsingOnly?: boolean;
   message: string;
   history?: Array<{ role: "user" | "model"; text: string }>;
   syncStore: Record<string, any>;
@@ -44,6 +45,48 @@ function cleanArabic(str: string): string {
 }
 
 /**
+ * Matches user message against admin-configured active Chatbot QAs
+ */
+function findMatchingQA(userText: string, chatbotQAs: any[]): any | null {
+  if (!Array.isArray(chatbotQAs) || chatbotQAs.length === 0) return null;
+  const activeQAs = chatbotQAs.filter((qa: any) => qa && qa.active !== false && qa.question && qa.reply);
+  const normInput = cleanArabic(userText);
+  if (!normInput) return null;
+
+  // 1. Exact or substring match
+  for (const qa of activeQAs) {
+    const normQ = cleanArabic(qa.question);
+    if (!normQ) continue;
+    if (normInput === normQ || normInput.includes(normQ) || normQ.includes(normInput)) {
+      return qa;
+    }
+  }
+
+  // 2. Keyword token overlap
+  const stopWords = new Set(["ما", "هو", "هي", "هل", "كيف", "متى", "اين", "كم", "في", "من", "على", "عن", "الي", "الى", "مع", "او", "و", "ال", "لديكم", "عندكم", "يمكنني", "المتاحة"]);
+  const inputTokens = normInput.split(" ").filter((t) => t.length >= 2 && !stopWords.has(t));
+  if (inputTokens.length === 0) return null;
+
+  let bestQA: any = null;
+  let bestScore = 0;
+
+  for (const qa of activeQAs) {
+    const qTokens = cleanArabic(qa.question).split(" ").filter((t) => t.length >= 2 && !stopWords.has(t));
+    if (qTokens.length === 0) continue;
+    const overlap = inputTokens.filter((t) => qTokens.some((qt) => qt.includes(t) || t.includes(qt)));
+    const ratio = overlap.length / Math.max(1, Math.min(inputTokens.length, qTokens.length));
+    if (overlap.length >= 2 || (overlap.length === 1 && ratio >= 0.5 && overlap[0].length >= 4)) {
+      if (ratio > bestScore) {
+        bestScore = ratio;
+        bestQA = qa;
+      }
+    }
+  }
+
+  return bestQA;
+}
+
+/**
  * High-accuracy check to ensure bill/check requests are NEVER confused with food items
  * (e.g. "تشيكن" Chicken, "ميلك شيك" Milkshake, "شيكولاتة" Chocolate, "تشيز كيك" Cheesecake)
  */
@@ -51,13 +94,13 @@ function isRealBillRequest(text: string): boolean {
   const norm = cleanArabic(text);
 
   // Exclude common food items that contain letters matching "شيك"
-  const hasFoodContext = 
-    norm.includes("تشيكن") || 
-    norm.includes("تشكن") || 
-    norm.includes("ميلك شيك") || 
-    norm.includes("ميلكشيك") || 
-    norm.includes("شيكولات") || 
-    norm.includes("شوكولات") || 
+  const hasFoodContext =
+    norm.includes("تشيكن") ||
+    norm.includes("تشكن") ||
+    norm.includes("ميلك شيك") ||
+    norm.includes("ميلكشيك") ||
+    norm.includes("شيكولات") ||
+    norm.includes("شوكولات") ||
     norm.includes("تشيز كيك") ||
     norm.includes("كيك") ||
     norm.includes("سندوتش") ||
@@ -94,11 +137,11 @@ function isRealBillRequest(text: string): boolean {
   // Standalone tokens
   const tokens = norm.split(" ");
   if (
-    tokens.includes("شيك") || 
-    tokens.includes("الشيك") || 
-    tokens.includes("الفاتورة") || 
-    tokens.includes("الفاتوره") || 
-    tokens.includes("احاسب") || 
+    tokens.includes("شيك") ||
+    tokens.includes("الشيك") ||
+    tokens.includes("الفاتورة") ||
+    tokens.includes("الفاتوره") ||
+    tokens.includes("احاسب") ||
     tokens.includes("الحساب")
   ) {
     return true;
@@ -113,7 +156,16 @@ function isRealBillRequest(text: string): boolean {
 function isWaiterCall(text: string): boolean {
   const norm = cleanArabic(text);
   const waiterKeywords = ["ويتر", "جرسون", "استدعاء", "الويتر", "الجرسون", "يا كابتن", "كابتن الصاله", "waiter"];
-  return waiterKeywords.some(w => norm.includes(cleanArabic(w)) || text.toLowerCase().includes(w));
+  return waiterKeywords.some((w) => norm.includes(cleanArabic(w)) || text.toLowerCase().includes(w));
+}
+
+/**
+ * Checks if user explicitly asks to order food/drinks rather than asking a general FAQ question
+ */
+function hasExplicitOrderIntent(text: string): boolean {
+  const norm = cleanArabic(text);
+  const orderVerbs = ["عايز", "عاوز", "اطلب", "هات", "ابعت", "اضف", "اضيف", "ممكن تطلب", "جيب", "order", "want", "add"];
+  return orderVerbs.some((v) => norm.includes(cleanArabic(v))) || /\b\d+\b/.test(norm);
 }
 
 /**
@@ -172,21 +224,19 @@ function extractMenuItemsFromText(userText: string, menuItems: any[]): any[] {
 
     let isMatch = false;
 
-    // Direct contains
-    if (normName && (normText.includes(normName) || normName.includes(normText))) {
+    // Direct contains (only match if item name is fully mentioned or user query is a clear match >= 3 chars)
+    if (normName && normText.includes(normName)) {
       isMatch = true;
-    } else if (normEn && userText.toLowerCase().includes(normEn)) {
+    } else if (normName && normText.length >= 3 && normName.includes(normText) && !["شاي", "ماء", "مياه"].includes(normText)) {
+      isMatch = true;
+    } else if (normEn && normEn.length >= 3 && userText.toLowerCase().includes(normEn)) {
       isMatch = true;
     } else {
       // Token overlap
-      const itemTokens = normName.split(" ").filter(t => t.length > 2);
+      const itemTokens = normName.split(" ").filter((t) => t.length > 2);
       if (itemTokens.length >= 2) {
-        const overlap = itemTokens.filter(t => normText.includes(t));
+        const overlap = itemTokens.filter((t) => normText.includes(t));
         if (overlap.length >= 2 || overlap.length === itemTokens.length) {
-          isMatch = true;
-        }
-      } else if (itemTokens.length === 1 && itemTokens[0].length >= 3) {
-        if (normText.includes(itemTokens[0])) {
           isMatch = true;
         }
       }
@@ -195,11 +245,11 @@ function extractMenuItemsFromText(userText: string, menuItems: any[]): any[] {
     // Chicken / فراخ synonyms
     if (!isMatch) {
       if (
-        (normName.includes("تشيكن") || normName.includes("دجاج")) && 
+        (normName.includes("تشيكن") || normName.includes("دجاج")) &&
         (normText.includes("فراخ") || normText.includes("دجاج") || normText.includes("تشكن") || normText.includes("تشيكن"))
       ) {
-        const subTokens = normName.split(" ").filter(t => !["تشيكن", "دجاج", "فراخ"].includes(t) && t.length > 2);
-        if (subTokens.length === 0 || subTokens.some(st => normText.includes(st))) {
+        const subTokens = normName.split(" ").filter((t) => !["تشيكن", "دجاج", "فراخ"].includes(t) && t.length > 2);
+        if (subTokens.length === 0 || subTokens.some((st) => normText.includes(st))) {
           isMatch = true;
         }
       }
@@ -224,6 +274,7 @@ function extractMenuItemsFromText(userText: string, menuItems: any[]): any[] {
 export async function processAIChat(options: ProcessAIChatOptions) {
   const {
     tableNumber,
+    isBrowsingOnly = false,
     message,
     history = [],
     syncStore,
@@ -233,58 +284,99 @@ export async function processAIChat(options: ProcessAIChatOptions) {
     sendPushToAdmins
   } = options;
 
-  const tNum = Number(tableNumber) || 1;
+  const tNum = Number(tableNumber) || 0;
+  const canExecuteTableAction = !isBrowsingOnly && tNum > 0;
 
-  // 1. Fetch available menu items
+  // 1. Fetch available menu items, chatbot QAs & settings
   const menuItems = (syncStore["menu_items"] || []).filter((i: any) => i && i.available !== false);
   const systemSettings = syncStore["settings"] || {};
+  const chatbotSettings = syncStore["chatbot_settings"] || {};
+  const chatbotQAs = Array.isArray(syncStore["chatbot_qas"]) ? syncStore["chatbot_qas"] : [];
   const currency = systemSettings.currencySymbol || "ج.م";
 
   // 2. Fetch active orders for this table
   const allOrders = Array.isArray(syncStore["orders"]) ? syncStore["orders"] : [];
-  const tableOrders = allOrders.filter((o: any) => 
-    Number(o.tableNumber) === tNum && 
-    (o.status === "pending" || o.status === "preparing" || o.status === "ready" || o.status === "delivered")
-  );
+  const tableOrders = canExecuteTableAction
+    ? allOrders.filter(
+        (o: any) =>
+          Number(o.tableNumber) === tNum &&
+          (o.status === "pending" || o.status === "preparing" || o.status === "ready" || o.status === "delivered")
+      )
+    : [];
 
-  const existingAISession = await getAISessionFromMongo(tNum);
-  const fullHistory = Array.isArray(existingAISession?.history) && existingAISession.history.length > 0 
-    ? existingAISession.history 
-    : history;
+  const existingAISession = canExecuteTableAction ? await getAISessionFromMongo(tNum) : null;
+  const fullHistory =
+    Array.isArray(existingAISession?.history) && existingAISession.history.length > 0
+      ? existingAISession.history
+      : history;
 
-  // Format concise menu context
-  const menuSummary = menuItems.map((i: any) => `- ID: "${i.id}" | اسم: "${i.name}" (${i.nameEn || ""}) | سعر: ${i.price} ${currency}`).join("\n");
-  const activeOrdersSummary = tableOrders.map((o: any) => `طلب #${o.id.slice(-4)}: ${(o.items || []).map((it: any) => `${it.menuItem?.name || it.name} (x${it.quantity})`).join(", ")} | حالة: ${o.status}`).join("\n");
+  // Fast exact check against admin-configured QAs when user is not explicitly placing an order
+  const directQA = findMatchingQA(message, chatbotQAs);
+  if (directQA && !hasExplicitOrderIntent(message) && !isRealBillRequest(message) && !isWaiterCall(message)) {
+    const updatedHistory = [
+      ...fullHistory.slice(-10),
+      { role: "user", text: message },
+      { role: "model", text: directQA.reply }
+    ];
+    if (canExecuteTableAction) {
+      await saveAISessionToMongo(tNum, updatedHistory, { lastAction: "none" });
+    }
+    return {
+      success: true,
+      reply: directQA.reply,
+      action: "none",
+      items: [],
+      executed: false,
+      mode: "qa_match"
+    };
+  }
 
-  const systemInstruction = `أنت المساعد الذكي لمطعم ومقهى "${systemSettings.systemName || "Smart Cafe"}".
-العميل يجلس على طاولة رقم: (${tNum}).
+  // Format concise menu & QA context
+  const menuSummary = menuItems
+    .slice(0, 80)
+    .map((i: any) => `- ID: "${i.id}" | اسم: "${i.name}" (${i.nameEn || ""}) | سعر: ${i.price} ${currency}`)
+    .join("\n");
+  const activeOrdersSummary = tableOrders
+    .map((o: any) => `طلب #${o.id.slice(-4)}: ${(o.items || []).map((it: any) => `${it.menuItem?.name || it.name} (x${it.quantity})`).join(", ")} | حالة: ${o.status}`)
+    .join("\n");
+  const activeQASummary = chatbotQAs
+    .filter((qa: any) => qa && qa.active !== false)
+    .map((qa: any) => `- س: ${qa.question} => ج: ${qa.reply}`)
+    .join("\n");
+
+  const systemInstruction = `أنت "${chatbotSettings.botName || "المساعد الذكي"}" لمطعم ومقهى "${systemSettings.systemName || "Smart Cafe"}".
+${canExecuteTableAction ? `العميل يجلس على طاولة رقم: (${tNum}).` : "العميل حالياً في وضع تصفح المنيو فقط (بدون طاولة محددة)."}
+
+الأسئلة الشائعة وإجاباتها المعتمدة من الإدارة:
+${activeQASummary || "لا توجد أسئلة مضافة."}
 
 القائمة المتاحة حالياً (متوفرة في المخزن):
 ${menuSummary || "لا توجد أصناف منشورة حالياً."}
 
-الطلبات النشطة الحالية على الطاولة رقم (${tNum}):
+الطلبات النشطة الحالية على الطاولة:
 ${activeOrdersSummary || "لا توجد طلبات جارية بعد."}
 
 تعليمات هامة جداً:
-1. قم بالرد باللغة العربية بأسلوب فندقي راقٍ، وودود، ومختصر جداً.
-2. إذا طلب العميل إضافة أصناف أو طلب مأكولات/مشروبات (مثل: برجر، تشيكن، بيتزا، ميلك شيك، قهوة)، اختر الإجراء "add_items" وضع الأصناف المطابقة في مصفوفة items بـ ID والكمية.
-3. تحذير حاسم: إياك مطلقاً والخلط بين طلب الشيك (الفاتورة) وأسماء الأطعمة والمشروبات مثل تشيكن (Chicken) أو ميلك شيك (Milkshake) أو شيكولاتة أو كيك. إذا ذكر العميل أي صنف طعام أو شراب، فالإجراء حتماً هو add_items وليس request_bill!
-4. اختر الإجراء "request_bill" فقط إذا طلب العميل صراحة دفع الحساب أو الفاتورة ("عاوز أحاسب", "هات الشيك", "الفاتورة لو سمحت").
-5. إذا طلب استدعاء الويتر أو الجرسون, اختر الإجراء "call_waiter".
-6. قم بالرد بهيكلية JSON فقط.`;
+1. قم بالرد باللغة العربية بأسلوب فندقي راقٍ، وودود، ومختصر جداً (بحد أقصى 2-3 جمل).
+2. إذا سأل العميل سؤالاً يطابق الأسئلة الشائعة (مثل الواي فاي، مواعيد العمل، طرق الدفع، أفضل المشروبات)، أجب عليه بنفس المعلومات المعتمدة أعلاه بدقة.
+3. ${canExecuteTableAction ? 'إذا طلب العميل إضافة أصناف أو طلب مأكولات/مشروبات (مثل: برجر، تشيكن، بيتزا، ميلك شيك، قهوة)، اختر الإجراء "add_items" وضع الأصناف المطابقة في مصفوفة items بـ ID والكمية.' : 'بما أن العميل في وضع التصفح فقط بدون طاولة، أخبره بلطف أن يختار رقم طاولته من أعلى الصفحة لتأكيد أي طلب، واجعل action = "none".'}
+4. تحذير حاسم: إياك مطلقاً والخلط بين طلب الشيك (الفاتورة) وأسماء الأطعمة والمشروبات مثل تشيكن (Chicken) أو ميلك شيك (Milkshake) أو شيكولاتة أو كيك. إذا ذكر العميل أي صنف طعام أو شراب، فالإجراء هو add_items وليس request_bill!
+5. ${canExecuteTableAction ? 'اختر الإجراء "request_bill" فقط إذا طلب العميل صراحة دفع الحساب أو الفاتورة ("عاوز أحاسب", "هات الشيك", "الفاتورة لو سمحت").' : 'لا تنفذ request_bill في وضع التصفح فقط.'}
+6. ${canExecuteTableAction ? 'إذا طلب استدعاء الويتر أو الجرسون، اختر الإجراء "call_waiter".' : 'في وضع التصفح فقط لا تنفذ call_waiter.'}
+7. قم بالرد بهيكلية JSON فقط.`;
 
   // Try Gemini API if available
   if (aiClient) {
     try {
       const contentsParts: any[] = [];
-      
+
       fullHistory.slice(-6).forEach((h: any) => {
-        contentsParts.push(`${h.role === 'user' ? 'العميل' : 'المساعد'}: ${h.text}`);
+        contentsParts.push(`${h.role === "user" ? "العميل" : "المساعد"}: ${h.text}`);
       });
       contentsParts.push(`العميل: ${message}`);
 
       const response = await aiClient.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: "gemini-4-hydrogen",
         contents: contentsParts.join("\n"),
         config: {
           systemInstruction,
@@ -293,10 +385,10 @@ ${activeOrdersSummary || "لا توجد طلبات جارية بعد."}
             type: Type.OBJECT,
             properties: {
               reply: { type: Type.STRING, description: "الرد العربي الودي والواضح للعميل" },
-              action: { 
-                type: Type.STRING, 
+              action: {
+                type: Type.STRING,
                 enum: ["add_items", "request_bill", "call_waiter", "none"],
-                description: "الإجراء المطلوب تنفيذ برمجياً" 
+                description: "الإجراء المطلوب تنفيذه برمجياً"
               },
               items: {
                 type: Type.ARRAY,
@@ -326,24 +418,31 @@ ${activeOrdersSummary || "لا توجد طلبات جارية بعد."}
         jsonRes = { reply: responseText || "أهلاً بك! نسعد بخدمتك دائماً.", action: "none" };
       }
 
-      // Safety check: if model mistakenly returned request_bill but user asked for food, correct it!
-      const fallbackMatched = extractMenuItemsFromText(message, menuItems);
-      if (jsonRes.action === "request_bill" && fallbackMatched.length > 0) {
-        jsonRes.action = "add_items";
-        jsonRes.items = fallbackMatched;
-        jsonRes.reply = `تم استلام طلبك وإضافة: ${fallbackMatched.map(i => i.name).join(" و ")} إلى طلبك بنجاح! 🍽️`;
+      if (!canExecuteTableAction) {
+        jsonRes.action = "none";
+        jsonRes.items = [];
+      } else {
+        // Safety check: if model mistakenly returned request_bill but user asked for food, correct it!
+        const fallbackMatched = extractMenuItemsFromText(message, menuItems);
+        if (jsonRes.action === "request_bill" && fallbackMatched.length > 0) {
+          jsonRes.action = "add_items";
+          jsonRes.items = fallbackMatched;
+          jsonRes.reply = `تم استلام طلبك وإضافة: ${fallbackMatched.map((i) => i.name).join(" و ")} إلى طلبك بنجاح! 🍽️`;
+        }
       }
 
       // Execute Action
-      const executed = await executeAIAction(
-        jsonRes,
-        tNum,
-        syncStore,
-        saveDataToDisk,
-        saveKeyToMongo,
-        broadcastSync,
-        sendPushToAdmins
-      );
+      const executed = canExecuteTableAction
+        ? await executeAIAction(
+            jsonRes,
+            tNum,
+            syncStore,
+            saveDataToDisk,
+            saveKeyToMongo,
+            broadcastSync,
+            sendPushToAdmins
+          )
+        : false;
 
       // Save History
       const updatedHistory = [
@@ -351,7 +450,9 @@ ${activeOrdersSummary || "لا توجد طلبات جارية بعد."}
         { role: "user", text: message },
         { role: "model", text: jsonRes.reply || "تم استلام طلبك بنجاح!" }
       ];
-      await saveAISessionToMongo(tNum, updatedHistory, { lastAction: jsonRes.action });
+      if (canExecuteTableAction) {
+        await saveAISessionToMongo(tNum, updatedHistory, { lastAction: jsonRes.action });
+      }
 
       return {
         success: true,
@@ -370,7 +471,10 @@ ${activeOrdersSummary || "لا توجد طلبات جارية بعد."}
   return executeFallbackEngine(
     message,
     tNum,
+    canExecuteTableAction,
     menuItems,
+    chatbotQAs,
+    chatbotSettings,
     fullHistory,
     syncStore,
     saveDataToDisk,
@@ -391,17 +495,40 @@ async function executeAIAction(
 ) {
   const { action, items } = jsonRes;
   let executed = false;
-  const tNum = Number(tableNumber) || 1;
+  const tNum = Number(tableNumber) || 0;
+  if (tNum <= 0) return false;
+
+  if (action === "call_waiter") {
+    if (sendPushToAdmins) {
+      sendPushToAdmins({
+        title: `🔔 استدعاء الويتر (الشات بوت) - طاولة #${tNum}`,
+        body: `العميل على طاولة #${tNum} يطلب حضور الويتر الآن لمساعدته`,
+        tag: `waiter-call-${tNum}`,
+        data: { url: `/?tab=tables&focusTable=${tNum}`, tableNumber: tNum }
+      }).catch(() => {});
+    }
+    return true;
+  }
 
   if (action === "request_bill") {
     const nowIso = new Date().toISOString();
     const tables = syncStore["tables"] || [];
+    let foundTable = false;
     const updatedTables = tables.map((t: any) => {
       if (Number(t.tableNumber) === tNum) {
+        foundTable = true;
         return { ...t, status: "bill_requested", billRequested: true, billRequestedAt: nowIso };
       }
       return t;
     });
+    if (!foundTable) {
+      updatedTables.push({
+        tableNumber: tNum,
+        status: "bill_requested",
+        billRequested: true,
+        billRequestedAt: nowIso
+      });
+    }
     syncStore["tables"] = updatedTables;
 
     // Save bill request
@@ -439,37 +566,44 @@ async function executeAIAction(
     executed = true;
   } else if (action === "add_items" && Array.isArray(items) && items.length > 0) {
     const validMenuItems = syncStore["menu_items"] || [];
-    
-    // Resilient Fallback Matching: Never drop items!
-    const cartItems = items.map((it: any) => {
-      const cleanName = cleanArabic(it.name || "");
-      const matched = validMenuItems.find((m: any) => 
-        (it.id && m.id === it.id) || 
-        cleanArabic(m.name) === cleanName ||
-        (cleanName && cleanArabic(m.name).includes(cleanName)) ||
-        (cleanName && cleanName.includes(cleanArabic(m.name)))
-      );
 
-      return {
-        menuItem: {
-          id: matched?.id || it.id || `item_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          name: matched?.name || it.name || "صنف",
-          nameEn: matched?.nameEn || it.nameEn || "",
-          price: Number(matched?.price || it.price || 50),
-          categoryId: matched?.categoryId || "general",
-          image: matched?.image || ""
-        },
-        quantity: Math.max(1, Number(it.quantity) || 1),
-        notes: it.notes || ""
-      };
-    }).filter(Boolean);
+    // Resilient Fallback Matching: Never drop items!
+    const cartItems = items
+      .map((it: any) => {
+        const cleanName = cleanArabic(it.name || "");
+        const matched = validMenuItems.find(
+          (m: any) =>
+            (it.id && m.id === it.id) ||
+            cleanArabic(m.name) === cleanName ||
+            (cleanName && cleanArabic(m.name).includes(cleanName)) ||
+            (cleanName && cleanName.includes(cleanArabic(m.name)))
+        );
+
+        return {
+          menuItem: {
+            id: matched?.id || it.id || `item_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            name: matched?.name || it.name || "صنف",
+            nameEn: matched?.nameEn || it.nameEn || "",
+            price: Number(matched?.price || it.price || 50),
+            categoryId: matched?.categoryId || "general",
+            image: ""
+          },
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          notes: it.notes || ""
+        };
+      })
+      .filter(Boolean);
 
     if (cartItems.length > 0) {
       const nowIso = new Date().toISOString();
       const rawSubtotal = cartItems.reduce(
-        (sum: number, ci: any) => sum + ((ci.menuItem?.price || 0) * (ci.quantity || 1)), 
+        (sum: number, ci: any) => sum + (ci.menuItem?.price || 0) * (ci.quantity || 1),
         0
       );
+      const settings = syncStore["settings"] || {};
+      const isTaxActive = settings.taxEnabled !== false && (settings.taxRate ?? 0) > 0;
+      const tax = isTaxActive ? Math.round((rawSubtotal * (settings.taxRate ?? 0)) / 100) : 0;
+      const total = rawSubtotal + tax;
 
       const orderId = `ord-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
       const newOrder = {
@@ -477,7 +611,7 @@ async function executeAIAction(
         tableNumber: tNum,
         items: cartItems,
         subtotal: rawSubtotal,
-        total: rawSubtotal,
+        total,
         status: "pending",
         createdAt: nowIso,
         timestamp: Date.now(),
@@ -490,9 +624,34 @@ async function executeAIAction(
       syncStore["orders"] = updatedOrders;
 
       const tables = syncStore["tables"] || [];
-      const updatedTables = tables.map((t: any) => 
-        Number(t.tableNumber) === tNum ? { ...t, status: "busy", currentOrderId: newOrder.id } : t
-      );
+      let foundTable = false;
+      const updatedTables = tables.map((t: any) => {
+        if (Number(t.tableNumber) === tNum) {
+          foundTable = true;
+          return {
+            ...t,
+            status: "busy",
+            currentOrderId: newOrder.id,
+            seatedAt: t.seatedAt || nowIso,
+            firstOrderAt: t.firstOrderAt || nowIso,
+            billRequested: false,
+            billRequestedAt: undefined,
+            tableDelivered: false
+          };
+        }
+        return t;
+      });
+      if (!foundTable) {
+        updatedTables.push({
+          tableNumber: tNum,
+          status: "busy",
+          currentOrderId: newOrder.id,
+          seatedAt: nowIso,
+          firstOrderAt: nowIso,
+          billRequested: false,
+          tableDelivered: false
+        });
+      }
       syncStore["tables"] = updatedTables;
 
       // 2. Immediate WebSocket Broadcast to all clients and Admin Dashboard (0ms latency!)
@@ -503,7 +662,7 @@ async function executeAIAction(
       if (sendPushToAdmins) {
         sendPushToAdmins({
           title: `🛎️ طلب جديد (شات ذكي) - طاولة #${tNum}`,
-          body: `القيمة: ${rawSubtotal} ج.م (${cartItems.length} أصناف)`,
+          body: `القيمة: ${total} ج.م (${cartItems.length} أصناف)`,
           tag: `order-${newOrder.id}`,
           data: { url: `/?tab=orders`, tableNumber: tNum }
         }).catch(() => {});
@@ -528,7 +687,10 @@ async function executeAIAction(
 async function executeFallbackEngine(
   userText: string,
   tableNumber: number,
+  canExecuteTableAction: boolean,
   menuItems: any[],
+  chatbotQAs: any[],
+  chatbotSettings: any,
   fullHistory: any[],
   syncStore: Record<string, any>,
   saveDataToDisk: () => void,
@@ -536,53 +698,84 @@ async function executeFallbackEngine(
   broadcastSync: (key: string, data: any, senderId?: string) => void,
   sendPushToAdmins?: (payload: any) => Promise<any>
 ) {
-  const tNum = Number(tableNumber) || 1;
+  const tNum = Number(tableNumber) || 0;
   let reply = "";
   let action = "none";
   let matchedItems: any[] = [];
+  let executed = false;
 
-  // 1. Search for menu items FIRST to completely prevent false-positive bill requests
-  matchedItems = extractMenuItemsFromText(userText, menuItems);
-
-  if (matchedItems.length > 0) {
-    action = "add_items";
-    const itemsDescription = matchedItems.map(i => `${i.quantity > 1 ? i.quantity + '× ' : ''}${i.name}`).join(" و ");
-    reply = `أهلاً بك! تم استلام طلبك بنجاح وإضافة: ${itemsDescription} إلى طلبك ووصل للمطبخ وللوحة الأدمن فوراً! 🍳✓`;
-    await executeAIAction(
-      { action: "add_items", items: matchedItems },
-      tNum,
-      syncStore,
-      saveDataToDisk,
-      saveKeyToMongo,
-      broadcastSync,
-      sendPushToAdmins
-    );
-  } else if (isRealBillRequest(userText)) {
-    action = "request_bill";
-    reply = `تم استلام طلب الشيك لطاولة رقم (${tNum})، والكرت/الكاشير والويتر في الطريق إليك الآن بالفاتورة! 🧾`;
-    await executeAIAction(
-      { action: "request_bill" },
-      tNum,
-      syncStore,
-      saveDataToDisk,
-      saveKeyToMongo,
-      broadcastSync,
-      sendPushToAdmins
-    );
-  } else if (isWaiterCall(userText)) {
-    action = "call_waiter";
-    reply = `تم إرسال إشعار للويتر لإجابة طلبك على طاولة رقم (${tNum}) فوراً! 🔔`;
-    if (sendPushToAdmins) {
-      sendPushToAdmins({
-        title: `🔔 استدعاء الويتر - طاولة #${tNum}`,
-        body: `العميل على طاولة #${tNum} يطلب حضور الويتر الآن لمساعدته`,
-        tag: `waiter-call-${tNum}`,
-        data: { url: `/?tab=tables&focusTable=${tNum}`, tableNumber: tNum }
-      }).catch(() => {});
-    }
+  // 1. Check Admin Q&As first if user isn't explicitly ordering
+  const matchedQA = findMatchingQA(userText, chatbotQAs);
+  if (matchedQA && !hasExplicitOrderIntent(userText) && !isRealBillRequest(userText) && !isWaiterCall(userText)) {
+    reply = matchedQA.reply;
   } else {
-    const topPicks = menuItems.slice(0, 3).map(m => m.name).join("، ");
-    reply = `أهلاً بك! يمكنك إخباري باسم الصنف أو المشروب المطلوب مباشرة (مثل: "عايز تشيكن برجر" أو "2 كابتشينو"). من أكثر الأصناف طلباً لدينا: ${topPicks || "تصفح القائمة أعلاه"}.`;
+    // 2. Search for menu items FIRST to completely prevent false-positive bill requests
+    matchedItems = extractMenuItemsFromText(userText, menuItems);
+
+    if (matchedItems.length > 0 && hasExplicitOrderIntent(userText)) {
+      if (canExecuteTableAction) {
+        action = "add_items";
+        const itemsDescription = matchedItems.map((i) => `${i.quantity > 1 ? i.quantity + "× " : ""}${i.name}`).join(" و ");
+        reply = `أهلاً بك! تم استلام طلبك بنجاح وإضافة: ${itemsDescription} إلى طلبك ووصل للمطبخ وللوحة الإدارة فوراً! 🍳✓`;
+        executed = await executeAIAction(
+          { action: "add_items", items: matchedItems },
+          tNum,
+          syncStore,
+          saveDataToDisk,
+          saveKeyToMongo,
+          broadcastSync,
+          sendPushToAdmins
+        );
+      } else {
+        const itemsList = matchedItems.map((i) => `${i.name} (${i.price} ج.م)`).join("، ");
+        reply = `أصناف رائعة: ${itemsList}. لتأكيد الطلب، يرجى تحديد رقم طاولتك من أعلى الصفحة أولاً.`;
+      }
+    } else if (isRealBillRequest(userText)) {
+      if (canExecuteTableAction) {
+        action = "request_bill";
+        reply = `تم استلام طلب الشيك لطاولة رقم (${tNum})، والكاشير والويتر في الطريق إليك الآن بالفاتورة! 🧾`;
+        executed = await executeAIAction(
+          { action: "request_bill" },
+          tNum,
+          syncStore,
+          saveDataToDisk,
+          saveKeyToMongo,
+          broadcastSync,
+          sendPushToAdmins
+        );
+      } else {
+        reply = `لطلب الشيك والفاتورة، يرجى اختيار رقم طاولتك من أعلى الصفحة أولاً.`;
+      }
+    } else if (isWaiterCall(userText)) {
+      if (canExecuteTableAction) {
+        action = "call_waiter";
+        reply = `تم إرسال إشعار للويتر لخدمتك على طاولة رقم (${tNum}) فوراً! 🔔`;
+        executed = await executeAIAction(
+          { action: "call_waiter" },
+          tNum,
+          syncStore,
+          saveDataToDisk,
+          saveKeyToMongo,
+          broadcastSync,
+          sendPushToAdmins
+        );
+      } else {
+        reply = `لاستدعاء الويتر، يرجى تحديد رقم طاولتك أولاً.`;
+      }
+    } else if (matchedItems.length > 0) {
+      const itemsInfo = matchedItems.map((i) => `${i.name} (${i.price} ج.م)`).join("، ");
+      reply = canExecuteTableAction
+        ? `يتوفر لدينا: ${itemsInfo}. يمكنك كتابة "عايز ${matchedItems[0].name}" وسأرسله للمطبخ فوراً، أو إضافته من القائمة.`
+        : `يتوفر لدينا: ${itemsInfo}. يمكنك تصفحه في القائمة أعلاه!`;
+    } else if (matchedQA) {
+      reply = matchedQA.reply;
+    } else {
+      const topPicks = menuItems.slice(0, 3).map((m) => m.name).join("، ");
+      const customFallback = chatbotSettings?.fallbackMessage?.trim();
+      reply = customFallback
+        ? `${customFallback}\nمن أكثر الأصناف طلباً لدينا: ${topPicks || "تصفح القائمة أعلاه"}.`
+        : `أهلاً بك! يمكنك سؤالي عن الأصناف والأسعار أو اختيار أحد الأسئلة السريعة. من أكثر الأصناف طلباً لدينا: ${topPicks || "تصفح القائمة أعلاه"}.`;
+    }
   }
 
   const updatedHistory = [
@@ -590,13 +783,16 @@ async function executeFallbackEngine(
     { role: "user", text: userText },
     { role: "model", text: reply }
   ];
-  await saveAISessionToMongo(tNum, updatedHistory, { lastAction: action });
+  if (canExecuteTableAction) {
+    await saveAISessionToMongo(tNum, updatedHistory, { lastAction: action });
+  }
 
   return {
     success: true,
     reply,
     action,
     items: matchedItems,
+    executed,
     mode: "fallback_engine"
   };
 }

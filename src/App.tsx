@@ -10,7 +10,9 @@ import {
   CartItem,
   Customer,
   SystemLog,
-  Coupon
+  Coupon,
+  ChatbotQA,
+  ChatbotSettings
 } from './types';
 import { getData } from './lib/storeConstants';
 import { useSyncState } from './lib/useSyncState';
@@ -72,7 +74,8 @@ export default function App() {
       const preview = params.get('preview');
       const view = params.get('view');
       const t = params.get('table');
-      return mode === 'view' || mode === 'browse' || preview === 'true' || view === 'menu' || t === 'view' || t === 'browse';
+      const pathname = window.location.pathname.toLowerCase();
+      return mode === 'view' || mode === 'browse' || preview === 'true' || view === 'menu' || view === '1' || view === 'true' || t === 'view' || t === 'browse' || pathname === '/menu';
     }
     return false;
   });
@@ -110,6 +113,8 @@ export default function App() {
   const [settings, setSettings] = useSyncState<SystemSettings>('settings', getData.settings());
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [coupons, setCoupons] = useSyncState<Coupon[]>('coupons', getData.coupons());
+  const [chatbotSettings, setChatbotSettings] = useSyncState<ChatbotSettings>('chatbot_settings', getData.chatbotSettings());
+  const [chatbotQAs, setChatbotQAs] = useSyncState<ChatbotQA[]>('chatbot_qas', getData.chatbotQAs());
 
   const addSystemLog = useCallback(() => {
     // Audit logs removed
@@ -127,7 +132,7 @@ export default function App() {
       const mode = params.get('mode');
       const preview = params.get('preview');
       const view = params.get('view');
-      const isBrowse = mode === 'view' || mode === 'browse' || preview === 'true' || view === 'menu' || t === 'view' || t === 'browse';
+      const isBrowse = mode === 'view' || mode === 'browse' || preview === 'true' || view === 'menu' || view === '1' || view === 'true' || t === 'view' || t === 'browse' || pathname === '/menu';
       setIsViewOnly(isBrowse);
 
       if (t !== null && t !== '' && !isNaN(parseInt(t, 10)) && parseInt(t, 10) > 0) {
@@ -613,6 +618,8 @@ export default function App() {
           settings={settings}
           coupons={coupons || []}
           customers={customers || []}
+          chatbotSettings={chatbotSettings}
+          chatbotQAs={chatbotQAs || []}
           onPlaceOrder={handlePlaceOrder}
           onRequestBill={handleRequestBill}
           onHeartbeat={handleTableHeartbeat}
@@ -668,6 +675,10 @@ export default function App() {
           setSettings={setSettings}
           coupons={coupons || []}
           setCoupons={setCoupons}
+          chatbotSettings={chatbotSettings}
+          setChatbotSettings={setChatbotSettings}
+          chatbotQAs={chatbotQAs || []}
+          setChatbotQAs={setChatbotQAs}
           systemLogs={systemLogs || []}
           setSystemLogs={setSystemLogs}
           addSystemLog={addSystemLog}
